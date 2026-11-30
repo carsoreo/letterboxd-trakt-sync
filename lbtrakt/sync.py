@@ -7,6 +7,8 @@ state (a dict saved as JSON) remembers:
   synced_guids    RSS entries already pushed to Trakt
   export_since    Trakt plays after this time are exported to Letterboxd
   exported_ids    Trakt history ids already written to an import file
+  lb_film_ids     Letterboxd film slug -> TMDb movie id, so each watchlist film is looked up once
+  watchlist_added TMDb id -> title of the films this tool put on the Trakt watchlist; only these are ever removed
 """
 import os
 from datetime import date, datetime, timedelta, timezone
@@ -153,3 +155,51 @@ def trakt_to_letterboxd(trakt, state, out_dir, since=None, now=None, dry_run=Fal
         state["exported_ids"] = sorted(done | set(ids))
         state["export_since"] = now
     return {"exported": len(rows), "files": files}
+
+
+def watchlist_to_trakt(trakt, films, tmdb_id, state, dry_run=False):
+    """Copy the Letterboxd watchlist, {slug: title}, to the Trakt watchlist.
+
+    tmdb_id(slug) looks a film up on Letterboxd. A film is added once: when it later leaves the
+    Trakt watchlist (Trakt drops it once it's watched, or you take it off there) it isn't put back.
+    Films that leave the Letterboxd watchlist are removed from Trakt only if this tool added them.
+    """
+    ids = dict(state.get("lb_film_ids", {}))
+    mine = dict(state.get("watchlist_added", {}))
+    summary = {"on_letterboxd": len(films), "added": [], "already_on_trakt": 0, "removed": [], "not_found": []}
+    wanted = {}
+    for slug, title in films.items():
+        # shortcut: a miss (TMDb has it as a TV series) is looked up again every run, cache misses if there are ever many
+        tmdb = ids.get(slug) or tmdb_id(slug)
+        if tmdb:
+            ids[slug] = tmdb
+            wanted[str(tmdb)] = title
+        else:
+            summary["not_found"].append(title)
+
+    on_trakt = {str(i["movie"]["ids"].get("tmdb")) for i in trakt.watchlist_movies()}
+    summary["already_on_trakt"] = len(on_trakt & wanted.keys())
+    add = {k: t for k, t in wanted.items() if k not in mine and k not in on_trakt}
+    # no films read is more likely a page that failed to load than an emptied watchlist: remove nothing
+    gone = {k: t for k, t in mine.items() if k not in wanted} if films else {}
+    remove = {k: t for k, t in gone.items() if k in on_trakt}
+    if dry_run:
+        summary["added"], summary["removed"] = list(add.values()), list(remove.values())
+        return summary
+
+    state["lb_film_ids"] = ids
+    if add:
+        res = trakt.add_watchlist([{"ids": {"tmdb": int(k)}} for k in add])
+        unknown = {str(m.get("ids", {}).get("tmdb")) for m in res["not_found"]}
+        for k, t in add.items():
+            if k in unknown:
+                summary["not_found"].append(t)
+            else:
+                mine[k] = t
+                summary["added"].append(t)
+        state["watchlist_added"] = mine  # kept even if the removal below fails
+    if remove:
+        trakt.remove_watchlist([{"ids": {"tmdb": int(k)}} for k in remove])
+        summary["removed"] = list(remove.values())
+    state["watchlist_added"] = {k: t for k, t in mine.items() if k not in gone}
+    return summary
