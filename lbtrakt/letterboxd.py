@@ -1,11 +1,13 @@
-"""Reading Letterboxd data (RSS feed, export ZIP/CSV) and writing Letterboxd import CSVs."""
+"""Reading Letterboxd data (RSS feed, watchlist page, export ZIP/CSV) and writing Letterboxd import CSVs."""
 import csv
 import io
 import re
+import time
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from typing import Optional
 
 from . import __version__
@@ -14,6 +16,7 @@ NS = {"letterboxd": "https://letterboxd.com", "tmdb": "https://themoviedb.org"}
 USER_AGENT = f"letterboxd-trakt-sync/{__version__} (+https://github.com/carsoreo/letterboxd-trakt-sync)"
 IMPORT_FIELDS = ["tmdbID", "imdbID", "Title", "Year", "WatchedDate", "Rating10"]
 MAX_IMPORT_BYTES = 1_000_000  # Letterboxd rejects import files over 1 MB
+PAGE_PAUSE = 2  # seconds between requests for Letterboxd web pages
 
 
 def norm(title):
@@ -80,14 +83,70 @@ def parse_rss(xml_text):
     return watches
 
 
-def fetch_rss(username, timeout=30):
+def _profile_url(username):
     # Letterboxd usernames are letters, digits and underscores; refuse anything that could change the URL
     if not re.fullmatch(r"[A-Za-z0-9_]{1,30}", username or ""):
         raise ValueError(f"Not a valid Letterboxd username: {username!r}")
-    url = f"https://letterboxd.com/{username}/rss/"
+    return f"https://letterboxd.com/{username}/"
+
+
+def _get(url, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return parse_rss(resp.read().decode("utf-8"))
+        return resp.read().decode("utf-8")
+
+
+def fetch_rss(username, timeout=30):
+    return parse_rss(_get(_profile_url(username) + "rss/", timeout))
+
+
+class _Page(HTMLParser):
+    """Finds the films a Letterboxd page lists and, on a film's own page, its TMDb movie id."""
+
+    def __init__(self):
+        super().__init__()
+        self.films, self.tmdb = {}, None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        slug = a.get("data-item-slug") or ""
+        if re.fullmatch(r"[a-z0-9-]+", slug):  # it goes into a URL later
+            self.films[slug] = a.get("data-item-name") or slug
+        if tag == "body" and a.get("data-tmdb-type") == "movie":
+            self.tmdb = _int(a.get("data-tmdb-id"))
+
+
+def _parse(html):
+    page = _Page()
+    page.feed(html)
+    return page
+
+
+def parse_watchlist(html):
+    """{slug: "Title (Year)"} for the films on one watchlist page."""
+    return _parse(html).films
+
+
+def parse_film_tmdb(html):
+    """TMDb movie id from a film's page; None for what TMDb lists as a TV series."""
+    return _parse(html).tmdb
+
+
+def fetch_watchlist(username):
+    """{slug: "Title (Year)"} for every film on a public Letterboxd watchlist."""
+    base, films = _profile_url(username) + "watchlist/page/", {}
+    for page in range(1, 1000):
+        found = parse_watchlist(_get(f"{base}{page}/"))
+        if not found.keys() - films.keys():  # past the last page, which comes back without films
+            break
+        films.update(found)
+        time.sleep(PAGE_PAUSE)
+    return films
+
+
+def fetch_tmdb_id(slug):
+    time.sleep(PAGE_PAUSE)
+    return parse_film_tmdb(_get(f"https://letterboxd.com/film/{slug}/"))
 
 
 def _rows(text):

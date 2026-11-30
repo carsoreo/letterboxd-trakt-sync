@@ -1,4 +1,4 @@
-"""Small Trakt API client: device sign-in, token refresh, movie history and ratings."""
+"""Small Trakt API client: device sign-in, token refresh, movie history, ratings and watchlist."""
 import json
 import time
 import urllib.error
@@ -13,9 +13,9 @@ POST_BATCH = 500
 # plain-language hints for Trakt's account-level errors
 HINTS = {
     401: "Trakt sign-in is no longer valid; run: python -m lbtrakt auth",
-    420: "your Trakt account has reached its connected-app limit (free accounts allow one). "
-         "Disconnect an app at trakt.tv/settings/connected_apps, reuse the Client ID of an app you "
-         "already connected, or upgrade to Trakt VIP",
+    420: "your Trakt account has reached a limit. Signing in: free accounts allow one connected app; "
+         "disconnect one at trakt.tv/settings/connected_apps, reuse the Client ID of an app you "
+         "already connected, or upgrade to Trakt VIP. Watchlist: it is full (250 items on a free account)",
     423: "your Trakt account is locked; check trakt.tv",
     426: "this needs Trakt VIP",
 }
@@ -149,3 +149,13 @@ class Trakt:
 
     def add_ratings(self, movies):
         return self._post_batches("/sync/ratings", "movies", movies)
+
+    def watchlist_movies(self):
+        items, _ = self._request("GET", "/sync/watchlist/movies")
+        return items or []
+
+    def add_watchlist(self, movies):
+        return self._post_batches("/sync/watchlist", "movies", movies)
+
+    def remove_watchlist(self, movies):
+        return self._post_batches("/sync/watchlist/remove", "movies", movies)
