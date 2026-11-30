@@ -11,7 +11,7 @@ from . import letterboxd, sync
 from .trakt import Trakt, TraktError
 
 DEFAULTS = {"letterboxd_username": "", "trakt_client_id": "", "trakt_client_secret": "",
-            "export_dir": "exports", "sync_ratings": True, "interval_hours": 6}
+            "export_dir": "exports", "sync_ratings": True, "sync_watchlist": True, "interval_hours": 6}
 
 
 def log(msg):
@@ -43,7 +43,7 @@ def main(argv=None):
     sub.add_parser("auth", help="sign in to Trakt with a device code")
     imp = sub.add_parser("import-letterboxd", help="one-time import of a Letterboxd export (ZIP or folder) into Trakt")
     imp.add_argument("path")
-    sub.add_parser("sync", help="Letterboxd RSS -> Trakt, then Trakt -> Letterboxd import CSV")
+    sub.add_parser("sync", help="Letterboxd diary and watchlist -> Trakt, then Trakt -> Letterboxd import CSV")
     exp = sub.add_parser("export-letterboxd", help="only write the Letterboxd import CSV")
     exp.add_argument("--since", help="ISO time, e.g. 2026-01-01T00:00:00.000Z (default: last export)")
     sub.add_parser("run", help="run sync forever, every interval_hours")
@@ -70,6 +70,13 @@ def main(argv=None):
         watches = letterboxd.fetch_rss(cfg["letterboxd_username"])
         log(f"Letterboxd -> Trakt: {sync.letterboxd_to_trakt(trakt, watches, state, cfg['sync_ratings'], args.dry_run)}")
         log(f"Trakt -> Letterboxd: {sync.trakt_to_letterboxd(trakt, state, out_dir, dry_run=args.dry_run)}")
+        if cfg["sync_watchlist"]:
+            try:
+                films = letterboxd.fetch_watchlist(cfg["letterboxd_username"])
+                result = sync.watchlist_to_trakt(trakt, films, letterboxd.fetch_tmdb_id, state, args.dry_run)
+            except OSError as e:  # Letterboxd may turn a script away from its pages; the diary sync must not fail for it
+                result = f"skipped ({e})"
+            log(f"Letterboxd watchlist -> Trakt: {result}")
 
     try:
         if args.cmd == "auth":

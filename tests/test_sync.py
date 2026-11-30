@@ -1,9 +1,12 @@
+import json
 import os
 import tempfile
 import unittest
 import zipfile
 from datetime import datetime, timezone
+from unittest import mock
 
+from lbtrakt import __main__ as cli
 from lbtrakt import letterboxd, sync
 from lbtrakt.letterboxd import Watch
 
@@ -20,6 +23,14 @@ RSS = """<?xml version="1.0" encoding="utf-8"?>
 DIARY = "﻿Date,Name,Year,Letterboxd URI,Rating,Rewatch,Tags,Watched Date\n" \
         "2026-01-02,Heat,1995,https://boxd.it/x,4.5,,,2026-01-01\n"
 WATCHED = "Date,Name,Year,Letterboxd URI\n2026-01-02,Heat,1995,https://boxd.it/x\n2025-05-05,Alien,1979,https://boxd.it/y\n"
+# attributes in the order Letterboxd writes them, and in another order
+WATCHLIST = """<ul><li><div class="react-component" data-item-name="Don&#039;t Look Now (1973)" data-item-slug="dont-look-now"
+ data-postered-identifier='{&quot;uid&quot;:&quot;film:1&quot;}' data-target-link="/film/dont-look-now/" ></div></li>
+<li><div data-item-slug="fargo" data-item-name="Fargo (1996)"></div></li>
+<li><div data-item-slug="../evil" data-item-name="Evil (2000)"></div></li></ul>"""
+FILM = '<html><body class="film" data-type="film" data-tmdb-type="movie" data-tmdb-id="275"><p>Fargo</p></body></html>'
+SERIES = '<html><body class="film" data-type="film" data-tmdb-type="tv" data-tmdb-id="30991"></body></html>'
+
 RATINGS = "Date,Name,Year,Letterboxd URI,Rating\n2025-05-05,Alien,1979,https://boxd.it/y,5\n2026-02-01,Heat,1995,https://boxd.it/x,4\n"
 
 
@@ -28,8 +39,9 @@ def play(pid, tmdb, title, year, when):
 
 
 class FakeTrakt:
-    def __init__(self, history=(), ratings=(), unmatched=(), search=None):
+    def __init__(self, history=(), ratings=(), unmatched=(), search=None, watchlist=()):
         self.history, self.ratings = list(history), list(ratings)
+        self.watchlist = list(watchlist)  # TMDb ids
         self.added_history, self.added_ratings = [], []
         self.unmatched, self.search = set(unmatched), search or {}  # titles Trakt can't match by name
 
@@ -52,6 +64,18 @@ class FakeTrakt:
 
     def add_ratings(self, movies):
         return self._add(self.added_ratings, movies)
+
+    def watchlist_movies(self):
+        return [{"movie": {"title": "x", "ids": {"tmdb": i}}} for i in self.watchlist]
+
+    def add_watchlist(self, movies):
+        missing = [m for m in movies if m["ids"]["tmdb"] in self.unmatched]
+        self.watchlist += [m["ids"]["tmdb"] for m in movies if m not in missing]
+        return {"added": len(movies) - len(missing), "not_found": missing}
+
+    def remove_watchlist(self, movies):
+        self.watchlist = [i for i in self.watchlist if {"ids": {"tmdb": i}} not in movies]
+        return {"added": 0, "not_found": []}
 
 
 class LetterboxdParsing(unittest.TestCase):
@@ -87,6 +111,26 @@ class LetterboxdParsing(unittest.TestCase):
             self.assertLessEqual(len(c.encode()), letterboxd.MAX_IMPORT_BYTES)
             self.assertTrue(c.startswith("tmdbID,"))
         self.assertEqual(sum(c.count("\n") - 1 for c in chunks), 6000)
+
+
+    def test_watchlist_page_gives_slugs_and_titles(self):
+        self.assertEqual(letterboxd.parse_watchlist(WATCHLIST),
+                         {"dont-look-now": "Don't Look Now (1973)", "fargo": "Fargo (1996)"})  # odd slug dropped
+
+    def test_film_page_gives_tmdb_id_for_movies_only(self):
+        self.assertEqual(letterboxd.parse_film_tmdb(FILM), 275)
+        self.assertIsNone(letterboxd.parse_film_tmdb(SERIES))
+        self.assertIsNone(letterboxd.parse_film_tmdb("<html><body>Just a moment...</body></html>"))
+
+    def test_watchlist_pages_are_read_until_one_has_no_films(self):
+        pages = {"https://letterboxd.com/me/watchlist/page/1/": WATCHLIST,
+                 "https://letterboxd.com/me/watchlist/page/2/": '<div data-item-slug="heat" data-item-name="Heat (1995)">',
+                 "https://letterboxd.com/me/watchlist/page/3/": "<p>nothing here</p>"}
+        asked = []
+        with mock.patch.object(letterboxd, "_get", lambda url: asked.append(url) or pages[url]), \
+                mock.patch.object(letterboxd, "PAGE_PAUSE", 0):
+            self.assertEqual(list(letterboxd.fetch_watchlist("me")), ["dont-look-now", "fargo", "heat"])
+        self.assertEqual(asked, list(pages))
 
 
 class LetterboxdToTrakt(unittest.TestCase):
@@ -150,6 +194,75 @@ class LetterboxdToTrakt(unittest.TestCase):
         t, state = FakeTrakt(), {}
         s = sync.letterboxd_to_trakt(t, [Watch("Heat", 1995, "2026-10-20", tmdb=949)], state, dry_run=True)
         self.assertEqual((s["added"], t.added_history, state), (1, [], {}))
+
+
+class WatchlistToTrakt(unittest.TestCase):
+    IDS = {"fargo": 275, "heat": 949, "alien": 348, "cowboy-bebop": None}
+
+    def run_sync(self, t, state, slugs, dry_run=False):
+        self.looked_up = []
+        films = {s: s.title() for s in slugs}
+        return sync.watchlist_to_trakt(t, films, lambda s: self.looked_up.append(s) or self.IDS[s], state, dry_run)
+
+    def test_adds_what_trakt_lacks_and_looks_each_film_up_once(self):
+        t, state = FakeTrakt(watchlist=[949]), {}  # Heat was put on Trakt by hand
+        s = self.run_sync(t, state, ["fargo", "heat", "cowboy-bebop"])
+        self.assertEqual((s["on_letterboxd"], s["added"], s["already_on_trakt"], s["not_found"]),
+                         (3, ["Fargo"], 1, ["Cowboy-Bebop"]))
+        self.assertEqual(t.watchlist, [949, 275])
+        self.assertEqual(state["watchlist_added"], {"275": "Fargo"})
+        s = self.run_sync(t, state, ["fargo", "heat", "cowboy-bebop"])
+        self.assertEqual((s["added"], self.looked_up), ([], ["cowboy-bebop"]))  # only the series is asked about again
+
+    def test_film_taken_off_trakt_is_not_put_back(self):
+        t, state = FakeTrakt(), {}
+        self.run_sync(t, state, ["fargo"])
+        t.watchlist = []  # watched in another app: Trakt drops it from the watchlist
+        self.assertEqual(self.run_sync(t, state, ["fargo"])["added"], [])
+        self.assertEqual(t.watchlist, [])
+
+    def test_removes_only_what_it_added(self):
+        t, state = FakeTrakt(watchlist=[949]), {}
+        self.run_sync(t, state, ["fargo", "heat"])
+        s = self.run_sync(t, state, ["alien"])  # Fargo and Heat left the Letterboxd watchlist
+        self.assertEqual((s["added"], s["removed"]), (["Alien"], ["Fargo"]))
+        self.assertEqual(t.watchlist, [949, 348])  # Heat, added by hand, stays
+        self.assertEqual(state["watchlist_added"], {"348": "Alien"})
+        self.run_sync(t, state, ["alien", "fargo"])  # back on Letterboxd: added again
+        self.assertEqual(t.watchlist, [949, 348, 275])
+
+    def test_empty_read_removes_nothing(self):
+        t, state = FakeTrakt(), {}
+        self.run_sync(t, state, ["fargo"])
+        self.assertEqual(self.run_sync(t, state, [])["removed"], [])
+        self.assertEqual((t.watchlist, state["watchlist_added"]), ([275], {"275": "Fargo"}))
+
+    def test_film_trakt_does_not_know_is_reported_and_tried_again(self):
+        t, state = FakeTrakt(unmatched={275}), {}
+        s = self.run_sync(t, state, ["fargo"])
+        self.assertEqual((s["added"], s["not_found"], state["watchlist_added"]), ([], ["Fargo"], {}))
+        t.unmatched = set()
+        self.assertEqual(self.run_sync(t, state, ["fargo"])["added"], ["Fargo"])
+
+    def test_dry_run_changes_nothing(self):
+        t, state = FakeTrakt(watchlist=[275]), {"watchlist_added": {"275": "Fargo"}}
+        s = self.run_sync(t, state, ["heat"], dry_run=True)
+        self.assertEqual((s["added"], s["removed"]), (["Heat"], ["Fargo"]))
+        self.assertEqual((t.watchlist, state), ([275], {"watchlist_added": {"275": "Fargo"}}))
+
+    def test_sync_goes_on_when_letterboxd_refuses_the_watchlist_page(self):
+        with tempfile.TemporaryDirectory() as d:
+            config = os.path.join(d, "config.json")
+            with open(config, "w", encoding="utf-8") as f:
+                json.dump({"letterboxd_username": "me", "trakt_client_id": "id"}, f)
+            lines = []
+            with mock.patch.object(letterboxd, "fetch_rss", lambda name: []), \
+                    mock.patch.object(letterboxd, "fetch_watchlist", side_effect=OSError("HTTP Error 403: Forbidden")), \
+                    mock.patch.object(cli, "log", lines.append):
+                cli.main(["--config", config, "sync"])
+            self.assertEqual(lines[-1], "Letterboxd watchlist -> Trakt: skipped (HTTP Error 403: Forbidden)")
+            with open(os.path.join(d, "state.json"), encoding="utf-8") as f:
+                self.assertIn("export_since", json.load(f))  # the rest of the run was saved
 
 
 class TraktToLetterboxd(unittest.TestCase):

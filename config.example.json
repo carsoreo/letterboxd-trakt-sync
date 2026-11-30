@@ -4,5 +4,6 @@
   "trakt_client_secret": "",
   "export_dir": "exports",
   "sync_ratings": true,
+  "sync_watchlist": true,
   "interval_hours": 6
 }

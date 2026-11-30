@@ -4,22 +4,24 @@
 
 Keep your movie history in step between [Letterboxd](https://letterboxd.com) and [Trakt](https://trakt.tv).
 
-Lots of apps read your watch history from Trakt: media centers and their add-ons, recommendation tools, "continue watching" and "watched" markers, Trakt's own apps. If you log films on Letterboxd, those apps don't know about any of it. This tool copies your Letterboxd diary and ratings to Trakt, keeps them coming automatically, and hands films you watched elsewhere back to Letterboxd.
+Lots of apps read your watch history from Trakt: media centers and their add-ons, recommendation tools, "continue watching" and "watched" markers, Trakt's own apps. If you log films on Letterboxd, those apps don't know about any of it. This tool copies your Letterboxd diary, ratings and watchlist to Trakt, keeps them coming automatically, and hands films you watched elsewhere back to Letterboxd.
 
 - **Letterboxd → Trakt (automatic):** a one-time import of your full Letterboxd history, then new diary entries every few hours from your public Letterboxd RSS feed. Watches and ratings are copied; anything already on Trakt is skipped.
+- **Letterboxd watchlist → Trakt (automatic):** films on your public Letterboxd watchlist are added to your Trakt watchlist, so apps that show it (a media center's watchlist row, for example) list them. See [Watchlist](#watchlist).
 - **Trakt → Letterboxd (one manual upload):** Letterboxd has no public API for adding watches, so new Trakt movie plays are written to a CSV in Letterboxd's own import format. You upload it at [letterboxd.com/import](https://letterboxd.com/import/). Films that came from Letterboxd are never exported back.
 
 Pure Python standard library (3.9+), no dependencies, no Letterboxd password needed. Runs on Windows, macOS, Linux, a Raspberry Pi or a media box like Batocera.
 
-**Contents:** [How it works](#how-it-works) · [Quick start](#quick-start) · [Setup in detail](#setup-in-detail) · [Everyday use](#everyday-use) · [Running on a schedule](#running-on-a-schedule) · [How matching works](#how-matching-works) · [Limitations](#limitations) · [Troubleshooting](#troubleshooting) · [Security and privacy](#security-and-privacy) · [Updating and uninstalling](#updating-and-uninstalling) · [Development](#development)
+**Contents:** [How it works](#how-it-works) · [Quick start](#quick-start) · [Setup in detail](#setup-in-detail) · [Everyday use](#everyday-use) · [Watchlist](#watchlist) · [Running on a schedule](#running-on-a-schedule) · [How matching works](#how-matching-works) · [Limitations](#limitations) · [Troubleshooting](#troubleshooting) · [Security and privacy](#security-and-privacy) · [Updating and uninstalling](#updating-and-uninstalling) · [Development](#development)
 
 ## How it works
 
 ```
                   one-time: Letterboxd data export (ZIP)
                   ongoing:  letterboxd.com/<you>/rss/  (latest 50 diary entries)
+                            letterboxd.com/<you>/watchlist/  (films to watch)
 Letterboxd  ───────────────────────────────────────────────▶  Trakt
-   ▲                    watches + ratings, deduplicated          │
+   ▲              watches + ratings + watchlist, deduplicated    │
    │                                                             │  movie plays logged by other apps
    │   you upload at letterboxd.com/import                       ▼
    └──────────────  exports/letterboxd-import-<time>.csv  ◀──────┘
@@ -54,7 +56,7 @@ Run commands from this folder as `python -m lbtrakt …`. Or install it with `pi
 
 ### 2. Make your Letterboxd profile public
 
-The ongoing sync reads `https://letterboxd.com/<username>/rss/`, which only works for public profiles. (The one-time import uses your data export and works either way.)
+The ongoing sync reads `https://letterboxd.com/<username>/rss/` and `https://letterboxd.com/<username>/watchlist/`, which only work for public profiles. (The one-time import uses your data export and works either way.)
 
 ### 3. Create a Trakt app
 
@@ -80,6 +82,7 @@ Copy `config.example.json` to `config.json` and fill it in:
   "trakt_client_secret": "",
   "export_dir": "exports",
   "sync_ratings": true,
+  "sync_watchlist": true,
   "interval_hours": 6
 }
 ```
@@ -91,6 +94,7 @@ Copy `config.example.json` to `config.json` and fill it in:
 | `trakt_client_secret` | Leave empty unless your Trakt app has one |
 | `export_dir` | Where Letterboxd import CSVs are written: relative to the config file, or an absolute path (e.g. a shared folder) |
 | `sync_ratings` | Copy Letterboxd ratings to Trakt (`true` / `false`) |
+| `sync_watchlist` | Copy your Letterboxd watchlist to your Trakt watchlist (`true` / `false`) |
 | `interval_hours` | How often `run` syncs (minimum 1) |
 
 ### 5. Sign in to Trakt
@@ -134,7 +138,7 @@ Running the import again later is safe; nothing is added twice.
 
 | Command | What it does |
 | --- | --- |
-| `python -m lbtrakt sync` | New Letterboxd diary entries → Trakt, then new Trakt plays → a Letterboxd import CSV in `export_dir` |
+| `python -m lbtrakt sync` | New Letterboxd diary entries → Trakt, new Trakt plays → a Letterboxd import CSV in `export_dir`, then your Letterboxd watchlist → Trakt |
 | `python -m lbtrakt run` | `sync` forever, every `interval_hours` (keeps going through network errors) |
 | `python -m lbtrakt export-letterboxd --since 2026-01-01T00:00:00.000Z` | Export Trakt plays from a given time. The first `sync` only starts the clock; it never dumps your whole Trakt history |
 | `python -m lbtrakt import-letterboxd <export.zip>` | Re-run the full import |
@@ -152,6 +156,24 @@ tmdbID,imdbID,Title,Year,WatchedDate,Rating10
 ```
 
 Upload it at [letterboxd.com/import](https://letterboxd.com/import/), check the matches Letterboxd shows, and confirm. Each play is exported once; afterwards you can delete or move the file. When the entry then appears in your Letterboxd RSS feed, the tool recognises it as already on Trakt and leaves it alone.
+
+## Watchlist
+
+Every sync reads your public Letterboxd watchlist and puts its films on your Trakt watchlist. The log gets one line:
+
+```
+Letterboxd watchlist -> Trakt: {'on_letterboxd': 25, 'added': ['Fargo (1996)'], 'already_on_trakt': 24, 'removed': [], 'not_found': []}
+```
+
+- **Letterboxd is the source.** Add a film to your Letterboxd watchlist and the next sync adds it to Trakt.
+- **Each film is added once.** Trakt takes a film off its watchlist when you watch it, and you can take one off yourself. Either way the tool doesn't put it back, even while it is still on your Letterboxd watchlist.
+- **It only removes what it added.** A film that leaves your Letterboxd watchlist is removed from Trakt if this tool put it there. Films you added to the Trakt watchlist yourself, in any app, are never touched and never copied to Letterboxd.
+- **If the watchlist can't be read,** nothing is added or removed; the line says `skipped (...)` and the rest of the sync carries on. A watchlist that reads as empty removes nothing either.
+- **`not_found`** lists what Trakt can't take as a film: usually something TMDb files as a TV series.
+
+How it reads Letterboxd: the watchlist has no feed, so the tool loads the watchlist page (and any further pages of it) and, once per film, that film's page to learn its TMDb id, which is then remembered in `state.json`. Requests are two seconds apart and name the tool in their User-Agent. A sync with nothing new loads only the watchlist itself. Letterboxd doesn't offer this as a supported interface: if they change the page or turn scripts away, the watchlist step stops working until the tool is updated, and you can switch it off with `"sync_watchlist": false`.
+
+Free Trakt accounts hold 250 watchlist items.
 
 ## Running on a schedule
 
@@ -182,9 +204,10 @@ Don't run two copies against the same `state.json` at the same time (for example
 ## Limitations
 
 - **Movies only.** Letterboxd doesn't track TV episodes. Things Letterboxd lists as films but Trakt only has as shows (some anime series, for example) come back as `not_found` and are skipped.
-- **Not synced:** reviews, likes, lists, tags and watchlists.
+- **Not synced:** reviews, likes, lists and tags. Films marked watched or rated without a diary entry only arrive with the one-time import.
+- **The watchlist goes one way,** Letterboxd → Trakt.
 - **The RSS feed holds your latest 50 diary entries.** If the tool is off for a long stretch and you log more than that, run `import-letterboxd` with a fresh export to catch up.
-- **Uploading to Letterboxd stays manual.** Letterboxd's terms don't allow bots on the website and its API is invite-only, so the tool prepares the file and you upload it.
+- **Uploading to Letterboxd stays manual.** Its API is invite-only and the tool never signs in to the website or changes anything there, so it prepares the file and you upload it.
 - **Undated films get approximate dates** on Trakt (their release date), because Letterboxd doesn't record when you watched them.
 
 ## Troubleshooting
@@ -193,11 +216,13 @@ Don't run two copies against the same `state.json` at the same time (for example
 | --- | --- |
 | `Set trakt_client_id in config.json` | Create `config.json` from `config.example.json` and fill it in |
 | `Not signed in to Trakt; run: python -m lbtrakt auth` | Run `auth` once |
-| `HTTP 420: your Trakt account has reached its connected-app limit` | Free accounts allow one connected app: reuse that app's Client ID, disconnect it at trakt.tv/settings/connected_apps, or use VIP |
+| `HTTP 420: your Trakt account has reached a limit` | When signing in: free accounts allow one connected app, so reuse that app's Client ID, disconnect it at trakt.tv/settings/connected_apps, or use VIP. When adding to the watchlist: it is full (250 items on a free account) |
 | `HTTP 401: Trakt sign-in is no longer valid` | The app was disconnected or the sign-in expired; run `auth` again |
 | `Device code expired before it was approved` | Run `auth` again and enter the code within a few minutes |
 | `Not a valid Letterboxd username` | Use the name from your profile URL (letters, digits, underscores) |
 | `Error: HTTP Error 404` during sync | Check the username and that your Letterboxd profile is public |
+| `Letterboxd watchlist -> Trakt: skipped (HTTP Error 404…)` | Check the username and that your Letterboxd profile and watchlist are public |
+| `Letterboxd watchlist -> Trakt: skipped (HTTP Error 403…)` | Letterboxd turned the request away. It is tried again next sync; if it keeps happening, set `"sync_watchlist": false` |
 | `No diary.csv or watched.csv found` | Pass the ZIP from Letterboxd's *Export your data*, or the folder you unzipped it to |
 | A film shows under `not_found` | Usually a TV series on Trakt, or a film Trakt doesn't have yet; add it on trakt.tv by hand if you like |
 
@@ -207,7 +232,7 @@ Run any command with `--dry-run` to see what it would do.
 
 - `config.json`, `state.json`, the exports folder and export ZIPs are in `.gitignore`. **Never commit or share `state.json`:** it holds your Trakt sign-in.
 - `state.json` is created readable only by your user account. On Windows it inherits your user folder's permissions.
-- The tool talks only to `letterboxd.com` (your public RSS feed) and `api.trakt.tv`, over HTTPS. It never asks for or stores your Letterboxd password, and it only uses your Trakt account for movie history and ratings.
+- The tool talks only to `letterboxd.com` (your public RSS feed, your public watchlist and the pages of films on it) and `api.trakt.tv`, over HTTPS. It never asks for or stores your Letterboxd password, and it only uses your Trakt account for movie history, ratings and the watchlist.
 - Your Letterboxd username is checked before it's put into a web address, and the sync interval can't go below an hour.
 - To revoke access at any time, disconnect the app at [trakt.tv/settings/connected_apps](https://trakt.tv/settings/connected_apps) and delete `state.json`.
 
@@ -216,7 +241,7 @@ Run any command with `--dry-run` to see what it would do.
 - **Update:** `git pull` in this folder (then `pip install .` again if you installed it). Your `config.json` and `state.json` are kept. Restart a running `run` / service afterwards.
 - **Uninstall:** stop any scheduled task or service, disconnect the app on Trakt, then delete this folder (`pip uninstall letterboxd-trakt-sync` if you installed it). On Batocera also run `batocera-services disable letterboxd_trakt_sync` and remove `/userdata/system/services/letterboxd_trakt_sync`.
 
-Nothing the tool added to Trakt is removed on uninstall; your Trakt history stays as it is.
+Nothing the tool added to Trakt is removed on uninstall; your Trakt history and watchlist stay as they are.
 
 ## Development
 
@@ -230,8 +255,8 @@ Code layout:
 
 | File | Role |
 | --- | --- |
-| `lbtrakt/letterboxd.py` | Reads the RSS feed and export ZIP, writes Letterboxd import CSVs |
-| `lbtrakt/trakt.py` | Small Trakt API client: device sign-in, token renewal, history, ratings, search |
+| `lbtrakt/letterboxd.py` | Reads the RSS feed, watchlist page and export ZIP, writes Letterboxd import CSVs |
+| `lbtrakt/trakt.py` | Small Trakt API client: device sign-in, token renewal, history, ratings, watchlist, search |
 | `lbtrakt/sync.py` | Matching and deduplication in both directions |
 | `lbtrakt/__main__.py` | Command line |
 | `contrib/batocera/` | Service script for Batocera |
