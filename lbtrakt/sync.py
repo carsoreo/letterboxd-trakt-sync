@@ -17,7 +17,12 @@ from .letterboxd import import_csv_chunks, norm
 
 
 def local_date(iso):
-    return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone().date().isoformat()
+    utc = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    try:
+        local = utc.astimezone()
+    except (OSError, OverflowError):  # Windows can't place dates before 1970 in local time: use today's UTC offset
+        local = utc.astimezone(datetime.now().astimezone().tzinfo)
+    return local.date().isoformat()
 
 
 def play_keys(play, any_date=True):
