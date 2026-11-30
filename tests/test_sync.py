@@ -179,6 +179,12 @@ class LetterboxdToTrakt(unittest.TestCase):
         s = sync.letterboxd_to_trakt(t, [Watch("Obsession", 2025, None)], {}, sync_ratings=False)
         self.assertEqual(s["added"], 0)
 
+    def test_play_dated_before_1970_is_recognised(self):
+        # Trakt dates an undated film on its release day; Windows can't put such a date in local time
+        t = FakeTrakt(history=[play(1, 567, "Rear Window", 1954, "1954-09-01T12:00:00.000Z")])
+        s = sync.letterboxd_to_trakt(t, [Watch("Rear Window", 1954, None)], {}, sync_ratings=False)
+        self.assertEqual((s["added"], s["already_on_trakt"]), (0, 1))
+
     def test_undated_remake_not_confused(self):
         t = FakeTrakt(history=[play(1, 948, "Halloween", 1978, "2023-04-05T12:00:00.000Z")])
         s = sync.letterboxd_to_trakt(t, [Watch("Halloween", 2018, None)], {}, sync_ratings=False)
