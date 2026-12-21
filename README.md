@@ -139,7 +139,7 @@ Running the import again later is safe; nothing is added twice.
 | Command | What it does |
 | --- | --- |
 | `python -m lbtrakt sync` | New Letterboxd diary entries → Trakt, new Trakt plays → a Letterboxd import CSV in `export_dir`, then your Letterboxd watchlist → Trakt |
-| `python -m lbtrakt run` | `sync` forever, every `interval_hours` (keeps going through network errors) |
+| `python -m lbtrakt run` | `sync` forever, every `interval_hours`. After a network error it tries again in 10 minutes, three times at most, then waits for the next round |
 | `python -m lbtrakt export-letterboxd --since 2026-01-01T00:00:00.000Z` | Export Trakt plays from a given time. The first `sync` only starts the clock; it never dumps your whole Trakt history |
 | `python -m lbtrakt import-letterboxd <export.zip>` | Re-run the full import |
 | `python -m lbtrakt auth` | Sign in to Trakt again |
