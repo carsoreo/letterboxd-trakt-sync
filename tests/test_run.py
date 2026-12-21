@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 from lbtrakt import __main__ as cli
@@ -51,6 +52,10 @@ class RunLoop(unittest.TestCase):
 
     def test_a_trakt_error_waits_the_round(self):
         self.assertEqual(self.waits([TraktError("bad answer"), OSError("no network")]), [6 * 3600, 600])
+
+    def test_a_refusal_from_the_site_is_not_asked_again_soon(self):
+        refused = urllib.error.HTTPError("https://letterboxd.com/someone/rss/", 403, "Forbidden", None, None)
+        self.assertEqual(self.waits([refused, OSError("no network"), refused]), [6 * 3600, 600, 6 * 3600])
 
     def test_wait_seconds(self):
         self.assertEqual([cli.wait_seconds(n, 2) for n in (0, 1, 3, 4)], [7200, 600, 600, 7200])

@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
@@ -104,6 +105,9 @@ def main(argv=None):
                     if not args.dry_run:
                         save_state(state_path, state)
                     failures = 0
+                except urllib.error.HTTPError as e:  # the site answered and said no: asking again soon would only press it
+                    failures = 0
+                    log(f"sync failed, will retry next round: {e}")
                 except OSError as e:  # the network dropped: a round is hours, so look again soon. What synced stays synced
                     failures += 1
                     soon = failures <= RETRIES
