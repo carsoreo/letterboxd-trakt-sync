@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import xml.etree.ElementTree as ET
 from datetime import datetime
 
@@ -12,6 +13,12 @@ from .trakt import Trakt, TraktError
 
 DEFAULTS = {"letterboxd_username": "", "trakt_client_id": "", "trakt_client_secret": "",
             "export_dir": "exports", "sync_ratings": True, "sync_watchlist": True, "interval_hours": 6}
+RETRY_MINUTES, RETRIES = 10, 3  # `run` after a network failure: soon again, a few times, then the usual round
+
+
+def wait_seconds(failures, interval_hours):
+    """How long `run` waits: a round, or RETRY_MINUTES after a network failure (the first RETRIES in a row)."""
+    return RETRY_MINUTES * 60 if 0 < failures <= RETRIES else interval_hours * 3600
 
 
 def log(msg):
@@ -91,14 +98,26 @@ def main(argv=None):
         elif args.cmd == "sync":
             run_sync()
         elif args.cmd == "run":
+            failures = 0  # network failures in a row
             while True:
                 try:
                     run_sync()
                     if not args.dry_run:
                         save_state(state_path, state)
-                except (TraktError, OSError, ET.ParseError) as e:  # network hiccups shouldn't kill the loop
+                    failures = 0
+                except urllib.error.HTTPError as e:  # the site answered and said no: asking again soon would only press it
+                    failures = 0
                     log(f"sync failed, will retry next round: {e}")
-                time.sleep(cfg["interval_hours"] * 3600)
+                except OSError as e:  # the network dropped: a round is hours, so look again soon. What synced stays synced
+                    failures += 1
+                    soon = failures <= RETRIES
+                    log(f"sync failed, will retry {f'in {RETRY_MINUTES} minutes' if soon else 'next round'}: {e}")
+                except (TraktError, ET.ParseError) as e:  # an answer that made no sense: soon again would get the same
+                    failures = 0
+                    log(f"sync failed, will retry next round: {e}")
+                time.sleep(wait_seconds(failures, cfg["interval_hours"]))
+                if failures > RETRIES:
+                    failures = 0  # a full round was waited: the next failure gets its quick retries again
     except TraktError as e:
         sys.exit(f"Trakt error: {e}")
     except (ValueError, OSError, ET.ParseError) as e:
