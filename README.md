@@ -263,6 +263,12 @@ Code layout:
 
 Issues and pull requests are welcome. Please keep it dependency-free and add a test for any new matching rule.
 
+## Support
+
+If this saved you some time, you can buy me a coffee. It stays free either way.
+
+[![Buy me a coffee](https://img.shields.io/badge/Buy_me_a_coffee-187542?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/carsore)
+
 ## License
 
 MIT
